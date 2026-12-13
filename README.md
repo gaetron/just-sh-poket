@@ -8,6 +8,6 @@ https://docs.google.com/spreadsheets/d/1p2pwSReLNOqWwvcm5b43FTDhTk3uoyYco9qIMYJx
 
 im working on it
 
-#message for linux users:
+# message for linux users:
 can yall try it on different distros?
 i dont really know how they work and i would like an hand on discovering were it works natively
