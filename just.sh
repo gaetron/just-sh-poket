@@ -136,12 +136,12 @@ utility1() {
 
     echo ""
     echo "cartella di download:"
-    echo "vuoto=default"
-    echo "music=musica"
+    echo "vuoto=default ($HOME/Downloads)"
+    echo "music=musica ($HOME/Music)"
     read -p ": " destdir
     case "${destdir,,}" in
-        "")    destdir="$SCRIPT_DIR/download" ;;
-        music) destdir="$MUSIC_DIR" ;;
+        "")    destdir="$HOME/Downloads" ;;
+        music) destdir="$HOME/Music" ;;
     esac
     mkdir -p "$destdir"
 
