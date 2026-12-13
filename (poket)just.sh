@@ -1,27 +1,122 @@
-#!/data/data/com.termux/files/usr/bin/bash
-# just.sh - solo interfaccia
+#!/usr/bin/env bash
+# just.sh (Ubuntu) - solo interfaccia
+
+#region config
+SCRIPT_FILE="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "$SCRIPT_FILE")"
+CONFIG_FILE="$SCRIPT_DIR/config.txt"
+REPO_RAW="https://raw.githubusercontent.com/gaetron/just-sh-poket/ubuntu"
+REMOTE_NAME="just.sh"
+export PATH="$HOME/.local/bin:$PATH"
+
+MUSIC_DIR="$(xdg-user-dir MUSIC 2>/dev/null)"
+if [ -z "$MUSIC_DIR" ] || [ "$MUSIC_DIR" = "$HOME" ]; then
+    MUSIC_DIR="$HOME/Music"
+fi
+#endregion
+
+#region helpers
+if ! command -v apt-get >/dev/null 2>&1; then
+    echo "Questo script serve Ubuntu/Debian (apt non trovato)."
+    exit 1
+fi
+
+if [ "$(id -u)" -eq 0 ]; then
+    SUDO=""
+elif command -v sudo >/dev/null 2>&1; then
+    SUDO="sudo"
+else
+    echo "Serve sudo (oppure esegui lo script come root)."
+    exit 1
+fi
+
+net_ok() {
+    curl -s --max-time 3 -o /dev/null https://pypi.org
+}
+
+apt_installed() {
+    dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"
+}
+
+apt_refresh() {
+    [ -n "$APT_REFRESHED" ] && return 0
+    echo "Aggiorno elenco pacchetti apt..."
+    $SUDO apt-get update -qq >/dev/null 2>&1
+    APT_REFRESHED=1
+}
+
+lib_track() {
+    grep -qxF "lib|$1|$2" "$CONFIG_FILE" 2>/dev/null || echo "lib|$1|$2" >> "$CONFIG_FILE"
+}
+
+lib_untrack() {
+    [ -f "$CONFIG_FILE" ] || return 0
+    grep -vxF "lib|$1|$2" "$CONFIG_FILE" > "$CONFIG_FILE.tmp"
+    mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
+}
+
+# installa solo i pacchetti mancanti e li registra come installati da just.sh
+apt_ensure() {
+    local p missing=()
+    for p in "$@"; do
+        apt_installed "$p" || missing+=("$p")
+    done
+    [ ${#missing[@]} -eq 0 ] && return 0
+
+    echo "Installo: ${missing[*]}..."
+    apt_refresh
+    $SUDO apt-get install -y "${missing[@]}"
+
+    for p in "${missing[@]}"; do
+        apt_installed "$p" && lib_track apt "$p"
+    done
+    for p in "$@"; do
+        apt_installed "$p" || return 1
+    done
+    return 0
+}
+
+# installa se manca e aggiorna se c'è una versione nuova (una riga per pacchetto)
+apt_check() {
+    local fresh=0
+    apt_refresh
+    echo "Controllo aggiornamenti $1..."
+    apt_installed "$1" || fresh=1
+    $SUDO apt-get install -y "$1" >/dev/null 2>&1
+    if [ "$fresh" -eq 1 ] && apt_installed "$1"; then
+        lib_track apt "$1"
+    fi
+}
+
+pip_install() {
+    python3 -m pip install --user $PIP_BREAK --disable-pip-version-check "$@"
+}
+#endregion
 
 #region boot
-if ! command -v curl >/dev/null 2>&1 || ! command -v pip >/dev/null 2>&1; then
-    echo "Installo dipendenze mancanti (curl, python)..."
-    pkg install -y curl python
+if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1 || ! python3 -m pip --version >/dev/null 2>&1; then
+    echo "Installo dipendenze mancanti (curl, python3, pip)..."
+    apt_ensure curl python3 python3-pip
+fi
+
+# Ubuntu recenti bloccano pip di sistema (PEP 668): serve il flag solo se presente il marcatore
+PIP_BREAK=""
+STDLIB="$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))' 2>/dev/null)"
+if [ -n "$STDLIB" ] && [ -f "$STDLIB/EXTERNALLY-MANAGED" ]; then
+    PIP_BREAK="--break-system-packages"
 fi
 #endregion
 
 #region utility1 - yt-dlp
 utility1() {
     clear
-    SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 
-    if curl -s --max-time 3 -o /dev/null https://pypi.org; then
+    if net_ok; then
         echo "Controllo aggiornamenti yt-dlp..."
-        pip install --upgrade yt-dlp yt-dlp-ejs >/dev/null 2>&1
+        pip_install --upgrade yt-dlp yt-dlp-ejs >/dev/null 2>&1
 
-        echo "Controllo aggiornamenti ffmpeg..."
-        pkg install -y ffmpeg >/dev/null 2>&1
-
-        echo "Controllo aggiornamenti nodejs..."
-        pkg install -y nodejs >/dev/null 2>&1
+        apt_check ffmpeg
+        apt_check nodejs
     else
         echo "Nessuna connessione, salto controllo aggiornamenti."
     fi
@@ -46,7 +141,7 @@ utility1() {
     read -p ": " destdir
     case "${destdir,,}" in
         "")    destdir="$SCRIPT_DIR/download" ;;
-        music) destdir="/storage/emulated/0/Music" ;;
+        music) destdir="$MUSIC_DIR" ;;
     esac
     mkdir -p "$destdir"
 
@@ -79,47 +174,64 @@ utility1() {
 utility2() {
     clear
 
-    if curl -s --max-time 3 -o /dev/null https://pypi.org; then
-        command -v neofetch >/dev/null 2>&1 || pkg install -y neofetch
-        command -v jq >/dev/null 2>&1 || pkg install -y jq
-        command -v termux-battery-status >/dev/null 2>&1 || pkg install -y termux-api
+    if net_ok; then
+        if ! command -v neofetch >/dev/null 2>&1 && ! command -v fastfetch >/dev/null 2>&1; then
+            apt_ensure neofetch || apt_ensure fastfetch
+        fi
     fi
 
-    neofetch
+    if command -v neofetch >/dev/null 2>&1; then
+        neofetch
+    elif command -v fastfetch >/dev/null 2>&1; then
+        fastfetch
+    else
+        uname -a
+    fi
 
     echo ""
     echo "== Batteria =="
-    if command -v termux-battery-status >/dev/null 2>&1; then
-        BATT_JSON=$(termux-battery-status 2>/dev/null)
-        if [ -n "$BATT_JSON" ]; then
-            PERC=$(echo "$BATT_JSON" | jq -r '.percentage')
-            HEALTH=$(echo "$BATT_JSON" | jq -r '.health')
-            echo "Livello: ${PERC}%"
-            echo "Salute: $HEALTH"
+    BAT=""
+    for b in /sys/class/power_supply/BAT*; do
+        [ -d "$b" ] && BAT="$b" && break
+    done
+
+    if [ -n "$BAT" ]; then
+        PERC=$(cat "$BAT/capacity" 2>/dev/null)
+        STATO=$(cat "$BAT/status" 2>/dev/null)
+        echo "Livello: ${PERC}%"
+        echo "Stato: $STATO"
+
+        CAP_DESIGN=""; CAP_NOW=""; UNIT=""
+        if [ -r "$BAT/energy_full_design" ] && [ -r "$BAT/energy_full" ]; then
+            CAP_DESIGN=$(cat "$BAT/energy_full_design" 2>/dev/null)
+            CAP_NOW=$(cat "$BAT/energy_full" 2>/dev/null)
+            UNIT="mWh"
+        elif [ -r "$BAT/charge_full_design" ] && [ -r "$BAT/charge_full" ]; then
+            CAP_DESIGN=$(cat "$BAT/charge_full_design" 2>/dev/null)
+            CAP_NOW=$(cat "$BAT/charge_full" 2>/dev/null)
+            UNIT="mAh"
+        fi
+
+        if [ -n "$CAP_DESIGN" ] && [ -n "$CAP_NOW" ] && [ "$CAP_DESIGN" -gt 0 ] 2>/dev/null; then
+            echo "Capacità di fabbrica: $((CAP_DESIGN / 1000)) $UNIT"
+            echo "Capacità attuale: $((CAP_NOW / 1000)) $UNIT"
+            echo "Salute: $((CAP_NOW * 100 / CAP_DESIGN))%"
         else
-            echo "Impossibile leggere lo stato batteria (apri l'app Termux:API almeno una volta e concedi i permessi)."
+            echo "Capacità di fabbrica/attuale: non disponibile su questo dispositivo."
         fi
     else
-        echo "termux-api non disponibile (serve anche l'app Termux:API installata separatamente)."
-    fi
-
-    CAP_DESIGN=$(cat /sys/class/power_supply/battery/charge_full_design 2>/dev/null)
-    CAP_NOW=$(cat /sys/class/power_supply/battery/charge_full 2>/dev/null)
-    if [ -n "$CAP_DESIGN" ] && [ -n "$CAP_NOW" ]; then
-        echo "Capacità di fabbrica: $((CAP_DESIGN / 1000)) mAh"
-        echo "Capacità attuale: $((CAP_NOW / 1000)) mAh"
-    else
-        echo "Capacità di fabbrica/attuale: non accessibile senza root su questo dispositivo."
+        echo "Nessuna batteria rilevata (PC fisso o server)."
     fi
 
     echo ""
     echo "== Archiviazione =="
-    df -h /data 2>/dev/null | awk 'NR==2 {print "Totale: "$2"\nUsato: "$3"\nLibero: "$4}'
+    df -h / 2>/dev/null | awk 'NR==2 {print "Totale: "$2"\nUsato: "$3"\nLibero: "$4}'
 
     echo ""
     echo "== Rete =="
-    IP_ADDR=$(ip route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}')
-    IFACE=$(ip route get 1.1.1.1 2>/dev/null | awk '{print $5; exit}')
+    ROUTE=$(ip route get 1.1.1.1 2>/dev/null)
+    IP_ADDR=$(echo "$ROUTE" | awk '{for(i=1;i<NF;i++) if($i=="src") {print $(i+1); exit}}')
+    IFACE=$(echo "$ROUTE" | awk '{for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')
     if [ -n "$IP_ADDR" ]; then
         echo "IP locale: $IP_ADDR ($IFACE)"
         if ip addr show "$IFACE" 2>/dev/null | grep -q "dynamic"; then
@@ -139,61 +251,60 @@ utility2() {
 utility3() {
     clear
 
-    json_field() {
-        case "$1" in
-            "{"*) echo "$1" | jq -r ".$2 // empty" 2>/dev/null ;;
-        esac
-    }
-
-     if curl -s --max-time 3 -o /dev/null https://pypi.org; then
-        echo "Controllo aggiornamenti nmap..."
-        pkg install -y nmap >/dev/null 2>&1
-
-        echo "Controllo aggiornamenti net-tools..."
-        pkg install -y net-tools >/dev/null 2>&1
-
-        echo "Controllo aggiornamenti dnsutils..."
-        pkg install -y dnsutils >/dev/null 2>&1
-
-        echo "Controllo aggiornamenti termux-api..."
-        pkg install -y termux-api >/dev/null 2>&1
-
-        echo "Controllo aggiornamenti jq..."
-        pkg install -y jq >/dev/null 2>&1
+    if net_ok; then
+        apt_check nmap
+        apt_check dnsutils
+        apt_check iw
     else
         echo "Nessuna connessione internet, salto controllo aggiornamenti."
     fi
 
-    NETS=$(ifconfig 2>/dev/null | awk '
-        /^[^ \t]/ { iface=$1; sub(/:$/,"",iface) }
-        /inet / && iface !~ /^(lo|rmnet|ccmni|v4-|dummy|tun|ipsec|clat)/ {
-            ip=$2; mask=$4
+    if ! command -v nmap >/dev/null 2>&1; then
+        echo "nmap non installato e nessuna connessione disponibile."
+        read -p "Premi INVIO per continuare..." _
+        return 1
+    fi
+
+    NETS=$(ip -o -4 addr show scope global 2>/dev/null | awk '
+        {
+            iface=$2; split($4,a,"/"); ip=a[1]; bits=a[2]+0
+            if (iface ~ /^(lo|docker|veth|br-|virbr|lxcbr|lxdbr|tun|tap|wg|cni|flannel|zt)/) next
             if (ip !~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/) next
-            n=split(mask,m,"."); bits=0
-            for (i=1;i<=n;i++) { v=m[i]+0; while (v>0) { bits+=v%2; v=int(v/2) } }
             if (bits<24) bits=24
             printf "%s %s %d\n", iface, ip, bits
         }')
 
     if [ -z "$NETS" ]; then
-        WIP=$(json_field "$(termux-wifi-connectioninfo 2>/dev/null)" ip)
-        if [ -n "$WIP" ] && [ "$WIP" != "0.0.0.0" ]; then
-            NETS="wlan0 $WIP 24"
-        fi
-    fi
-
-    if [ -z "$NETS" ]; then
-        echo "Nessuna rete locale trovata (collegati a un wifi o attiva l'hotspot)."
+        echo "Nessuna rete locale trovata (collegati a un wifi o a un cavo)."
         read -p "Premi INVIO per continuare..." _
         return 1
     fi
 
-    GW=$(json_field "$(termux-wifi-dhcpinfo 2>/dev/null)" gateway)
+    PRIM=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')
 
     echo ""
-    echo "== Velocità connessione =="
-    LS=$(json_field "$(termux-wifi-connectioninfo 2>/dev/null)" link_speed_mbps)
-    [ -n "$LS" ] && echo "Velocità link wifi: $LS Mbit/s"
+    echo "== Carico e velocità connessione =="
+
+    if [ -n "$PRIM" ]; then
+        LS=$(cat "/sys/class/net/$PRIM/speed" 2>/dev/null)
+        if ! [[ "$LS" =~ ^[0-9]+$ ]] || [ "$LS" -le 0 ]; then
+            LS=""
+            if command -v iw >/dev/null 2>&1; then
+                LS=$(iw dev "$PRIM" link 2>/dev/null | awk '/tx bitrate/ {print $3; exit}')
+            fi
+        fi
+        [ -n "$LS" ] && echo "Velocità link $PRIM: $LS Mbit/s"
+
+        if [ -r "/sys/class/net/$PRIM/statistics/rx_bytes" ]; then
+            R1=$(cat "/sys/class/net/$PRIM/statistics/rx_bytes")
+            T1=$(cat "/sys/class/net/$PRIM/statistics/tx_bytes")
+            sleep 2
+            R2=$(cat "/sys/class/net/$PRIM/statistics/rx_bytes")
+            T2=$(cat "/sys/class/net/$PRIM/statistics/tx_bytes")
+            awk -v a=$((R2-R1)) -v b=$((T2-T1)) 'BEGIN { printf "Carico attuale: Download %.2f Mbit/s | Upload %.2f Mbit/s\n", a*8/2/1000000, b*8/2/1000000 }'
+        fi
+    fi
+
     echo "Test download/upload in corso (circa 15 secondi)..."
     DL=$(curl -s -o /dev/null -w '%{speed_download}' --connect-timeout 5 --max-time 8 "https://speed.cloudflare.com/__down?bytes=25000000")
     UL=$(head -c 5000000 /dev/zero | curl -s -o /dev/null -w '%{speed_upload}' --connect-timeout 5 --max-time 8 --data-binary @- "https://speed.cloudflare.com/__up")
@@ -213,6 +324,8 @@ utility3() {
         echo ""
         echo "== Rete $IFACE: $MY_IP/$BITS =="
 
+        GW=$(ip route show default dev "$IFACE" 2>/dev/null | awk '{print $3; exit}')
+
         if [ -n "$GW" ] && [ "${GW%.*}" = "${MY_IP%.*}" ]; then
             DNSOPT="--dns-servers $GW"
         else
@@ -223,6 +336,10 @@ utility3() {
         RES=$(nmap -sn -T4 $DNSOPT -PS22,80,443,445,8080,62078 "$MY_IP/$BITS" -oG - </dev/null 2>/dev/null | awk '
             /Status: Up/ { n=$3; gsub(/[()]/,"",n); print $2, n }')
 
+        # aggiunge i dispositivi visti nella tabella ARP (anche se non rispondono ai ping)
+        NEIGH=$(ip -4 neigh show dev "$IFACE" 2>/dev/null | awk '$1 ~ /^[0-9.]+$/ && $NF!="FAILED" && $NF!="INCOMPLETE" {print $1}')
+        RES=$(printf '%s\n%s\n' "$RES" "$NEIGH" | awk 'NF && !seen[$1]++' | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n)
+
         echo ""
         printf "%-16s %s\n" "IP" "NOME / TIPO"
         echo "--------------------------------------------"
@@ -232,7 +349,7 @@ utility3() {
             [ -z "$IP" ] && continue
 
             if [ "$IP" = "$MY_IP" ]; then
-                NAME="questo telefono"
+                NAME="questo PC ($(hostname))"
             else
                 if [ -z "$NAME" ] && command -v dig >/dev/null 2>&1; then
                     NAME=$(dig +short +time=1 +tries=1 -p 5353 -x "$IP" @"$IP" 2>/dev/null | grep -v '^;' | head -n1 | sed 's/\.$//')
@@ -282,11 +399,11 @@ utility3() {
 #region utility4 - library manager
 utility4() {
     local -a TYPES NAMES VERS
-    local n k last mark cmd action num kind name ver
+    local n k last mark cmd action num kind name ver st
 
     lib_protected() {
         case "$1:$2" in
-            pkg:bash|pkg:coreutils|pkg:sed|pkg:grep|pkg:gawk|pkg:findutils|pkg:termux-tools|pkg:termux-core|pkg:termux-exec|pkg:termux-keyring|pkg:apt|pkg:dpkg|pkg:curl|pkg:python|pkg:python-pip|pip:pip|pip:setuptools|pip:wheel) return 0 ;;
+            apt:curl|apt:python3|apt:python3-pip|pip:pip|pip:setuptools|pip:wheel) return 0 ;;
         esac
         return 1
     }
@@ -295,15 +412,22 @@ utility4() {
         clear
         TYPES=(); NAMES=(); VERS=(); n=0
 
-        while read -r name ver; do
+        # apt: solo i pacchetti installati da just.sh (registrati in config.txt)
+        while read -r name; do
             [ -z "$name" ] && continue
-            n=$((n+1)); TYPES[$n]="pkg"; NAMES[$n]="$name"; VERS[$n]="$ver"
-        done < <(apt-mark showmanual 2>/dev/null | xargs -r dpkg-query -W -f='${Package} ${Version}\n' 2>/dev/null | sort)
+            st=$(dpkg-query -W -f='${Status}|${Version}' "$name" 2>/dev/null)
+            case "$st" in
+                "install ok installed|"*) ver="${st#*|}" ;;
+                *) continue ;;
+            esac
+            n=$((n+1)); TYPES[$n]="apt"; NAMES[$n]="$name"; VERS[$n]="$ver"
+        done < <(awk -F'|' '$1=="lib" && $2=="apt" {print $3}' "$CONFIG_FILE" 2>/dev/null | sort -u)
 
+        # pip: librerie dell'utente (--user)
         while read -r name ver; do
             [ -z "$name" ] && continue
             n=$((n+1)); TYPES[$n]="pip"; NAMES[$n]="$name"; VERS[$n]="$ver"
-        done < <(pip list --disable-pip-version-check --format=freeze 2>/dev/null | sed 's/==/ /')
+        done < <(python3 -m pip list --user --disable-pip-version-check --format=freeze 2>/dev/null | sed 's/==/ /')
 
         echo "== Librerie installate =="
         last=""
@@ -311,10 +435,10 @@ utility4() {
             if [ "${TYPES[$k]}" != "$last" ]; then
                 last="${TYPES[$k]}"
                 echo ""
-                if [ "$last" = "pkg" ]; then
-                    echo "-- pkg (pacchetti Termux) --"
+                if [ "$last" = "apt" ]; then
+                    echo "-- apt (pacchetti installati da just.sh) --"
                 else
-                    echo "-- pip (librerie Python) --"
+                    echo "-- pip (librerie Python utente) --"
                 fi
             fi
             mark=""
@@ -338,16 +462,17 @@ utility4() {
                 if [ "$action" = "un" ]; then
                     if lib_protected "$kind" "$name"; then
                         echo "$name è una libreria di base e non si può eliminare da qui."
-                    elif [ "$kind" = "pkg" ]; then
-                        pkg uninstall "$name"
+                    elif [ "$kind" = "apt" ]; then
+                        $SUDO apt-get remove "$name" && lib_untrack apt "$name"
                     else
-                        pip uninstall "$name"
+                        python3 -m pip uninstall $PIP_BREAK "$name"
                     fi
                 else
-                    if [ "$kind" = "pkg" ]; then
-                        pkg install -y --only-upgrade "$name"
+                    if [ "$kind" = "apt" ]; then
+                        apt_refresh
+                        $SUDO apt-get install -y --only-upgrade "$name"
                     else
-                        pip install --upgrade "$name"
+                        pip_install --upgrade "$name"
                     fi
                 fi
                 echo ""
@@ -368,7 +493,7 @@ utility4() {
 
 #region fav-funtion
 fav_file() {
-    echo "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/config.txt"
+    echo "$CONFIG_FILE"
 }
 
 fav_add() {
@@ -474,14 +599,6 @@ fav_overwrite() {
 #endregion
 
 #region share-funtion
-share_setup() {
-    local script_file
-    script_file="$(readlink -f "${BASH_SOURCE[0]}")"
-    mkdir -p "$HOME/bin"
-    printf '#!/data/data/com.termux/files/usr/bin/bash\nexec bash %q --share "$1"\n' "$script_file" > "$HOME/bin/termux-url-opener"
-    chmod +x "$HOME/bin/termux-url-opener"
-}
-
 share_screen() {
     clear
     cat <<'EOF'
@@ -492,7 +609,7 @@ share_screen() {
 /      #  #   #     #    #            @  @    @  \
 \  ####   ##### #####    #       @@@@@@  @    @  /
 /                                                \
-\====================<Pocket>====================/
+\====================<Ubuntu>====================/
 EOF
     echo ""
     echo "shared_link:$SHARED_LINK"
@@ -531,8 +648,7 @@ share_menu() {
     done
 }
 
-share_setup
-
+# uso da terminale: just.sh --share <link>
 if [ "$1" = "--share" ]; then
     share_menu "$2"
 fi
@@ -551,7 +667,7 @@ while true; do
 /      #  #   #     #    #            @  @    @  \
 \  ####   ##### #####    #       @@@@@@  @    @  /
 /                                                \
-\====================<Pocket>====================/
+\====================<Ubuntu>====================/
 
  ################################################
  |  1-yt-dlp             ||  2-neofetch+        |
@@ -570,19 +686,19 @@ EOF
     fi
 
     if [ "$scelta" = "xdedit" ]; then
-        SCRIPT_FILE="$(readlink -f "${BASH_SOURCE[0]}")"
-        nano "$SCRIPT_FILE"
+        ED="${EDITOR:-nano}"
+        command -v "$ED" >/dev/null 2>&1 || apt_ensure "$ED"
+        "$ED" "$SCRIPT_FILE"
         exec bash "$SCRIPT_FILE"
     fi
 
     if [ "$scelta" = "xdreload" ]; then
-        exec bash "$(readlink -f "${BASH_SOURCE[0]}")"
+        exec bash "$SCRIPT_FILE"
     fi
 
     if [ "$scelta" = "xdupate" ] || [ "$scelta" = "xdupdate" ]; then
-        SCRIPT_FILE="$(readlink -f "${BASH_SOURCE[0]}")"
         echo "Scarico l'ultima versione da GitHub..."
-        if curl -fsSL "https://raw.githubusercontent.com/gaetron/just-sh-poket/main/%28poket%29just.sh" -o "$SCRIPT_FILE.tmp" \
+        if curl -fsSL "$REPO_RAW/$REMOTE_NAME" -o "$SCRIPT_FILE.tmp" \
             && head -n1 "$SCRIPT_FILE.tmp" | grep -q '^#!' \
             && bash -n "$SCRIPT_FILE.tmp"; then
             cp "$SCRIPT_FILE" "$SCRIPT_FILE.bak"
@@ -594,13 +710,13 @@ EOF
             sleep 2
         fi
     fi
-    
+
     if [ "$scelta" = "xdinfo" ]; then
 
         URL_INFO="https://docs.google.com/spreadsheets/d/1p2pwSReLNOqWwvcm5b43FTDhTk3uoyYco9qIMYJxy4c/edit?usp=sharing"
 
         read -p "Vuoi aprire il link direttamente? [y/n]: " info
-        
+
         if [ "${info,,}" = "y" ]; then
             if command -v xdg-open >/dev/null 2>&1; then
                 xdg-open "$URL_INFO" >/dev/null 2>&1 &
@@ -613,20 +729,15 @@ EOF
         fi
     fi
 
-    if [[ "$scelta" =~ ^xdfav(ourite)?([0-9]+)$ ]]; then
-        fav_add "${BASH_REMATCH[2]}"
-    fi
-
     if [[ "$scelta" =~ ^xdfav(ourite)?([0-9]+)[[:space:]]+[Oo][Vv]$ ]]; then
         fav_overwrite "${BASH_REMATCH[2]}"
     elif [[ "$scelta" =~ ^xdfav(ourite)?([0-9]+)$ ]]; then
         fav_add "${BASH_REMATCH[2]}"
     fi
 
-    if [ -n "$scelta" ] && [ "$scelta" -ge 1 ] 2>/dev/null && [ "$scelta" -le 10 ] 2>/dev/null; then
-        "utility$scelta"
+    if [[ "$scelta" =~ ^[0-9]+$ ]] && declare -F "utility$((10#$scelta))" >/dev/null; then
+        "utility$((10#$scelta))"
     fi
 
-    
 done
 #endregion
