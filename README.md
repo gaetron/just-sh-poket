@@ -4,11 +4,9 @@ a linux multitool
 https://docs.google.com/spreadsheets/d/1p2pwSReLNOqWwvcm5b43FTDhTk3uoyYco9qIMYJxy4c/edit?usp=sharing
 
 
-# just-sh-poket (android-termux)
-installer command (paste it into termux)
+# just-sh-poket (ubuntu)
 
-bash <(curl -fsSL https://raw.githubusercontent.com/gaetron/just-sh-poket/android-termux/installer.sh)
-
+im working on it
 
 #message for linux users:
 can yall try it on different distros?
